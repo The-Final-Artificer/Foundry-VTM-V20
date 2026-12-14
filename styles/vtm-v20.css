@@ -749,6 +749,7 @@ textarea#chat-message {
   padding-top: 6px;
   border-top: 1px solid var(--vtm-border);
 }
+.trait-tooltip .tip-specs:first-child { margin-top: 0; padding-top: 0; border-top: none; }
 .trait-tooltip .tip-spec { margin-top: 3px; font-size: 11px; }
 .trait-tooltip .tip-spec-name { color: var(--vtm-gold); font-weight: 700; }
 
@@ -3522,8 +3523,8 @@ textarea#chat-message {
 
 .targeting-drawer-opt .opt-headshot.on {
   border-color: var(--vtm-gold);
-  color: var(--vtm-gold);
-  text-shadow: 0 0 6px rgba(201, 169, 89, 0.5);
+  background: var(--vtm-gold);
+  color: #111;
 }
 
 .vtm-v20 .movement-toggle {
@@ -4059,6 +4060,18 @@ textarea#chat-message {
   color: var(--vtm-text);
   font-size: 12px;
   line-height: 1.5;
+}
+
+/* The armor question has to stay above every sheet, whatever opens after it */
+.vtm-gm-targeting-dialog {
+  z-index: 99998 !important;
+}
+
+/* An armor question is open: attacks wait for the Storyteller's answer */
+body.vtm-armor-wait .vtm-v20 .attack-btn:not(.reload-btn):not(.defense-roll-btn):not(.action-roll-btn),
+body.vtm-armor-wait .vtm-v20 [data-action="resExecute"] {
+  pointer-events: none;
+  opacity: 0.45;
 }
 
 /* Clean up Foundry defaults */

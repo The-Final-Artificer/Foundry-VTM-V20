@@ -102,6 +102,8 @@ export class WeaponData extends foundry.abstract.TypeDataModel {
       // bullets bruise Kindred: firearm damage downgrades to bashing on
       // vampires unless the shot is aimed at the head
       firearm: new f.BooleanField({ initial: false }),
+      // cold (unforged) iron: the fae cannot soak what it deals
+      coldIron: new f.BooleanField({ initial: false }),
       // set automatically: the second one-handed weapon equipped rides here
       offHand: new f.BooleanField({ initial: false }),
       requireTrait: str(''),

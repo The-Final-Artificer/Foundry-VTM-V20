@@ -33,10 +33,11 @@ async function enterFrenzy(actor, difficulty, note) {
   });
 }
 
-// Fixed damage successes against a normal soak roll. The wounds land through
-// the GM relay when the clicking player doesn't own the victim.
-export async function soakAndApply(source, victim, victimToken, successes, dmgType, label, dmgLabel) {
-  const soakData = computeSoakPool(victim, { dmgType });
+// Fixed damage successes against a soak roll: the normal one, unless the power
+// names its own pool. The wounds land through the GM relay when the clicking
+// player doesn't own the victim.
+export async function soakAndApply(source, victim, victimToken, successes, dmgType, label, dmgLabel, { soak: ownSoak = null, dmgDice = [], dmgPool = 0 } = {}) {
+  const soakData = ownSoak ?? computeSoakPool(victim, { dmgType });
   let soakRoll = null;
   let soak = { dice: [], total: 0 };
   if (soakData.canSoak) {
@@ -57,8 +58,8 @@ export async function soakAndApply(source, victim, victimToken, successes, dmgTy
     defenderName: victim.name, defenderImg: victim.img,
     defenderPortraitStyle: portraitStyle(victim),
     weaponName: label, damageType: dmgType,
-    dmgPool: 0, dmgLabel,
-    dmgDice: [], dmgSuccesses: successes, dmgDiceTotal: successes,
+    dmgPool, dmgLabel,
+    dmgDice, dmgSuccesses: successes, dmgDiceTotal: successes,
     soakPool: soakData.pool, soakLabel: soakData.parts.join(' + '),
     soakDice: soak.dice, soakSuccesses: soak.total, soakSkipped: !soakData.canSoak,
     netDamage: net, noDamage: net === 0,
@@ -309,11 +310,145 @@ async function rollSharedNightmare(actor, item, power) {
   }
 }
 
+// Difficulties read off someone's traits still have to fit on a d10
+const traitDiff = n => Math.min(Math.max(n, 2), 10);
+
+async function postScourgeCard(source, victim, victimTokenId, turn, turns) {
+  const sourceToken = canvas.tokens?.placeables.find(t => t.actor === source);
+  const html = await renderTemplate('systems/vtm-v20/templates/combat-card.hbs', {
+    actorImg: source.img, actorName: source.name,
+    portraitStyle: portraitStyle(source),
+    targetImg: victim.img, targetPortraitStyle: portraitStyle(victim),
+    label: 'Personal Scourge', noDice: true,
+    hitLabel: turn === 1
+      ? `${victim.name}'s own will turns on them for ${turns} turn${turns > 1 ? 's' : ''}. Until it ends they can only thrash: no actions, no healing with blood.`
+      : `${victim.name} is still caught in it.`,
+    resistBtn: { cls: 'taunt-resist-btn scourge-turn-btn', icon: 'fa-skull-crossbones', label: `Roll turn ${turn} of ${turns}` },
+  });
+  await ChatMessage.create({
+    user: game.user.id,
+    speaker: ChatMessage.getSpeaker({ actor: source }),
+    content: html,
+    style: CONST.CHAT_MESSAGE_STYLES.OTHER,
+    flags: { 'vtm-v20': { combat: {
+      phase: 'scourge',
+      attackerId: source.id, attackerTokenId: sourceToken?.id ?? null,
+      defenderId: victim.id, defenderTokenId: victimTokenId,
+      turn, turns, resolved: false,
+    } } },
+  });
+}
+
+// Personal Scourge: touch or eye contact, 2 WP, Man + Empathy against the
+// victim's Stamina + Self-Control. For one turn per success the victim rolls
+// their own permanent Willpower as lethal damage and soaks it with nothing
+// but Humanity. The turns are counted down from the card.
+async function rollPersonalScourge(actor, item, power) {
+  const targetToken = game.user.targets.first();
+  const target = targetToken?.actor;
+  if (!target) {
+    ui.notifications.warn('Target a token first.');
+    return;
+  }
+
+  const sta = effectiveTraitValue(target, 'attributes.stamina');
+  const sc = Number(target.system.virtues?.selfControl) || 0;
+  const difficulty = traitDiff(sta + sc);
+
+  const ok = await confirmAndSpend(actor, power.cost, power.name);
+  if (!ok) return;
+  await whisperActivation(actor, `${item.name}: ${power.name}`, null, power.cost, false);
+
+  const result = await rollDicePool(actor, {
+    trait: power.primary, trait2: power.secondary,
+    label: `${item.name}: ${power.name} vs ${target.name} (their Stamina + Self-Control)`,
+    difficulty,
+    open: true,
+  });
+  if (!result || result.outcome !== 'success') return;
+
+  await postScourgeCard(actor, target, targetToken.id ?? null, 1, result.total);
+}
+
+const MIRROR_SPANS = ['one hour', 'one night', 'one week', 'one month', 'six months'];
+
+// Dementation's contests of minds share one shape: the wielder rolls against
+// the victim's current Willpower, the victim answers with a pool of their
+// own, and the wielder needs the higher count to win.
+const MIND_CONTESTS = {
+  'shattered mirror': {
+    resist: { trait: 'attributes.wits', trait2: 'virtues.selfControl' },
+    resistLabel: 'Wits + Self-Control/Instinct',
+    // rolled against the wielder's own current Willpower
+    resistDiff: actor => traitDiff(actor.system.willpower?.value ?? 0),
+    won: (wielder, victim, net) => {
+      const span = net > 5 ? `${net - 5} year${net > 6 ? 's' : ''}` : MIRROR_SPANS[net - 1];
+      return `${victim} takes on all of ${wielder}'s derangements and Mental Flaws for ${span}.`;
+    },
+  },
+  'lingering malaise': {
+    resist: { trait: 'willpower' },
+    resistLabel: 'Willpower',
+    resistDiff: () => 8,
+    won: (wielder, victim) => `${victim} gains a permanent derangement of ${wielder}'s choosing.`,
+  },
+};
+
+async function rollMindContest(actor, item, power) {
+  const key = (power.name || '').toLowerCase().trim();
+  const contest = MIND_CONTESTS[key];
+  const targetToken = game.user.targets.first();
+  const target = targetToken?.actor;
+  if (!target) {
+    ui.notifications.warn('Target a token first.');
+    return;
+  }
+
+  const ok = await confirmAndSpend(actor, power.cost, power.name);
+  if (!ok) return;
+  if (power.cost) await whisperActivation(actor, `${item.name}: ${power.name}`, null, power.cost, false);
+
+  const result = await rollDicePool(actor, {
+    trait: power.primary, trait2: power.secondary,
+    label: `${item.name}: ${power.name} vs ${target.name} (their current Willpower)`,
+    difficulty: traitDiff(target.system.willpower?.value ?? 0),
+    open: true,
+  });
+  if (!result || result.outcome !== 'success') return;
+
+  const difficulty = contest.resistDiff(actor);
+  const sourceToken = canvas.tokens?.placeables.find(t => t.actor === actor);
+  const html = await renderTemplate('systems/vtm-v20/templates/combat-card.hbs', {
+    actorImg: actor.img, actorName: actor.name,
+    portraitStyle: portraitStyle(actor),
+    targetImg: target.img, targetPortraitStyle: portraitStyle(target),
+    label: power.name, noDice: true,
+    hitLabel: `${target.name} resists with ${contest.resistLabel} (diff ${difficulty}) and needs ${result.total} success${result.total > 1 ? 'es' : ''} to shake it off.`,
+    resistBtn: { cls: 'taunt-resist-btn mind-resist-btn', icon: 'fa-brain', label: `Resist (${target.name})` },
+  });
+  await ChatMessage.create({
+    user: game.user.id,
+    speaker: ChatMessage.getSpeaker({ actor }),
+    content: html,
+    style: CONST.CHAT_MESSAGE_STYLES.OTHER,
+    flags: { 'vtm-v20': { combat: {
+      phase: 'mind-resist', power: key, label: power.name,
+      attackerId: actor.id, attackerTokenId: sourceToken?.id ?? null,
+      defenderId: target.id, defenderTokenId: targetToken.id ?? null,
+      successes: result.total, difficulty,
+      resolved: false,
+    } } },
+  });
+}
+
 const ELDER_ACTIONS = {
   'animalism:conquer the beast': rollConquerTheBeast,
   'animalism:taunt the caged beast': rollTauntCagedBeast,
   'animalism:unchain the beast': rollUnchainTheBeast,
   'chimerstry:shared nightmare': rollSharedNightmare,
+  'dementation:lingering malaise': rollMindContest,
+  'dementation:personal scourge': rollPersonalScourge,
+  'dementation:shattered mirror': rollMindContest,
   'obtenebration:arms of the abyss': rollArmsOfTheAbyss,
   'true faith:true faith 1': rollWard,
   'true faith:true faith 5': rollHolyPresence,
@@ -336,16 +471,15 @@ export function costWaiver(item, key) {
   return mastery ? 'Fatuus Mastery: no cost.' : null;
 }
 
-// Taunt's resist button, bound from the chat render hook beside bindCombatButtons
-export function bindElderPowerButtons(msg, html) {
-  const c = msg.flags?.['vtm-v20']?.combat;
-  if (!c || c.phase !== 'taunt-resist') return;
+async function markResolved(msg) {
+  if (msg.isAuthor || game.user.isGM) {
+    await msg.update({ 'flags.vtm-v20.combat.resolved': true });
+  } else {
+    game.socket.emit('system.vtm-v20', { action: 'resolveMsg', msgId: msg.id });
+  }
+}
 
-  const el = html instanceof HTMLElement ? html : (html[0] || html);
-  const btn = el?.querySelector('.taunt-resist-btn');
-  if (!btn) return;
-  if (c.resolved) { btn.remove(); return; }
-
+function bindTauntResist(msg, btn, c) {
   const defender = getActor(c.defenderId, c.defenderTokenId);
   if (!defender || (!defender.isOwner && !game.user.isGM)) { btn.remove(); return; }
 
@@ -358,12 +492,7 @@ export function bindElderPowerButtons(msg, html) {
       open: true,
     });
     if (!result) { btn.disabled = false; return; }
-
-    if (msg.isAuthor || game.user.isGM) {
-      await msg.update({ 'flags.vtm-v20.combat.resolved': true });
-    } else {
-      game.socket.emit('system.vtm-v20', { action: 'resolveMsg', msgId: msg.id });
-    }
+    await markResolved(msg);
 
     if (result.outcome === 'success') {
       const card = await renderTemplate('systems/vtm-v20/templates/combat-card.hbs', {
@@ -381,4 +510,82 @@ export function bindElderPowerButtons(msg, html) {
       await enterFrenzy(defender, c.difficulty, `${defender.name}'s Beast tears free: frenzy!`);
     }
   });
+}
+
+// One turn of Personal Scourge: the victim's Willpower against their Humanity
+function bindScourgeTurn(msg, btn, c) {
+  const source = getActor(c.attackerId, c.attackerTokenId);
+  const victim = getActor(c.defenderId, c.defenderTokenId);
+  if (!source || !victim || (!source.isOwner && !game.user.isGM)) { btn.remove(); return; }
+
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    await markResolved(msg);
+
+    const wp = Math.max(victim.system.willpower?.max || 0, 1);
+    const roll = new Roll(`${wp}d10`);
+    await roll.evaluate();
+    await showDice(roll, victim);
+    const dmg = evalPool(roll, 6);
+
+    const hum = victim.system.humanity ?? 0;
+    await soakAndApply(source, victim, canvas.tokens?.get(c.defenderTokenId) ?? null, dmg.total, 'lethal',
+      `Personal Scourge (turn ${c.turn} of ${c.turns})`, `own Willpower ${wp}`, {
+        soak: { canSoak: hum > 0, pool: hum, difficulty: 6, parts: [`${victim.system.pathName || 'Humanity'} ${hum}`] },
+        dmgDice: dmg.dice, dmgPool: wp,
+      });
+    if (c.turn < c.turns) await postScourgeCard(source, victim, c.defenderTokenId, c.turn + 1, c.turns);
+  });
+}
+
+function bindMindResist(msg, btn, c) {
+  const contest = MIND_CONTESTS[c.power];
+  const defender = getActor(c.defenderId, c.defenderTokenId);
+  if (!contest || !defender || (!defender.isOwner && !game.user.isGM)) { btn.remove(); return; }
+
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const result = await rollDicePool(defender, {
+      ...contest.resist,
+      label: `Resist ${c.label}`,
+      difficulty: c.difficulty,
+      open: true,
+    });
+    if (!result) { btn.disabled = false; return; }
+    await markResolved(msg);
+
+    const wielder = getActor(c.attackerId, c.attackerTokenId);
+    const net = c.successes - result.total;
+    const card = await renderTemplate('systems/vtm-v20/templates/combat-card.hbs', {
+      actorImg: defender.img, actorName: defender.name,
+      portraitStyle: portraitStyle(defender),
+      label: c.label, noDice: true,
+      hitLabel: net > 0 ? contest.won(wielder?.name ?? 'the wielder', defender.name, net) : null,
+      defendedLabel: net > 0 ? null : `${defender.name}'s mind holds.`,
+    });
+    await ChatMessage.create({
+      speaker: ChatMessage.getSpeaker({ actor: defender }),
+      content: card,
+      style: CONST.CHAT_MESSAGE_STYLES.OTHER,
+    });
+  });
+}
+
+const CARD_BUTTONS = {
+  'taunt-resist': ['.taunt-resist-btn', bindTauntResist],
+  scourge: ['.scourge-turn-btn', bindScourgeTurn],
+  'mind-resist': ['.mind-resist-btn', bindMindResist],
+};
+
+// Buttons on elder power cards, bound from the chat render hook beside bindCombatButtons
+export function bindElderPowerButtons(msg, html) {
+  const c = msg.flags?.['vtm-v20']?.combat;
+  const [sel, bind] = CARD_BUTTONS[c?.phase] ?? [];
+  if (!sel) return;
+
+  const el = html instanceof HTMLElement ? html : (html[0] || html);
+  const btn = el?.querySelector(sel);
+  if (!btn) return;
+  if (c.resolved) { btn.remove(); return; }
+  bind(msg, btn, c);
 }

@@ -129,9 +129,9 @@
       {{/each}}
     </div>
   </div>
-  {{#if hasBlood}}
+  {{#if hasPool}}
   <div class="status-block blood-mini">
-    <label><i class="fas fa-tint"></i> Blood {{system.blood.value}}/{{system.blood.max}}{{#if hungry}} <span class="hunger-tag" title="Blood pool at or below 7 - {{hungerLabel}} ({{hungerThreshold}}). Hunger frenzy checks apply around blood.">Hungry</span>{{/if}}</label>
+    <label><i class="fas fa-tint"></i> {{poolLabel}} {{system.blood.value}}/{{system.blood.max}}{{#if hungry}} <span class="hunger-tag" title="Blood pool at or below 7 - {{hungerLabel}} ({{hungerThreshold}}). Hunger frenzy checks apply around blood.">Hungry</span>{{/if}}</label>
     <div class="blood-bar-wrap">
       <div class="blood-bar" style="width: {{bloodPct}}%"></div>
     </div>
@@ -224,8 +224,9 @@
           </div>
           {{/each}}
           {{#each this.customs}}
-          <div class="trait-row custom-ability">
-            <span class="trait-label rollable" data-roll="{{this.rollKey}}" data-label="{{this.label}}">{{this.label}}</span>
+          <div class="trait-row custom-ability" data-trait="{{this.specKey}}">
+            <span class="trait-label rollable" data-roll="{{this.rollKey}}" data-label="{{this.label}}">{{this.label}}{{#if this.specialties.length}}<span class="trait-spec"> ({{join this.specialties ", "}})</span>{{/if}}</span>
+            {{#if this.canSpecialize}}<button type="button" class="spec-edit" title="Edit specialties"><i class="fas fa-pen-fancy"></i></button>{{/if}}
             <div class="dot-row" data-path="{{this.path}}">
               {{{vtmDots this.value @root.traitMax}}}
             </div>
@@ -241,7 +242,7 @@
   <div class="tab powers" data-group="primary" data-tab="powers">
     <div class="trait-columns">
       <div class="trait-column">
-        <h3>{{#if hasBlood}}Disciplines{{else}}Special Abilities{{/if}}</h3>
+        <h3>{{#if hasBlood}}Disciplines{{else}}{{#if isFae}}Equivalent Disciplines{{else}}Special Abilities{{/if}}{{/if}}</h3>
         <div class="item-list">
           {{#each disciplines}}
           <div class="item" data-item-id="{{this._id}}">
@@ -464,6 +465,16 @@
             <span>Max discipline level: <span class="gen-val">{{system.discCap}}</span></span>
             <span class="gen-sep">·</span>
             <span>Blood pool max: <input type="number" name="system.blood.max" value="{{system.blood.max}}" min="1" max="20" style="width:44px;" title="2 by default; elder ghouls gain more with age" /></span>
+          </div>
+        </div>
+        {{/if}}
+        {{#if isFae}}
+        <div class="section-block">
+          <h3>Faerie Info</h3>
+          <div class="gen-info">
+            <span>Max trait rating: <input type="number" name="system.traitCap" value="{{system.traitCap}}" min="5" max="10" style="width:44px;" title="How many dots a trait can hold" /></span>
+            <span class="gen-sep">·</span>
+            <span>Glamour max: <input type="number" name="system.blood.max" value="{{system.blood.max}}" min="1" max="20" style="width:44px;" /></span>
           </div>
         </div>
         {{/if}}

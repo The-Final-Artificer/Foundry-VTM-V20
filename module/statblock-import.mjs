@@ -82,6 +82,9 @@ const KNOWN_RE = new RegExp(
 // V20's catch-all abilities: "Hobby Talent (Poker) 2" is a custom Talent named Poker
 const CATCHALL_ABILITIES = { 'hobby talent': 'talents', 'professional skill': 'skills', 'expert knowledge': 'knowledges' };
 
+// How a left-out sheet field is named in the import report
+const FIELD_LABELS = { blood: 'Blood Pool', apparentAge: 'Apparent Age' };
+
 // Name, optional (specialty), rating. The gap before the rating is optional
 // because scanned books often lose it ("Dexterity3", "Charisma.3").
 const PAIR_RE = /([A-Za-z][A-Za-z'’ \-]*?)(?:\s*\(([^)]*)\))?[\s.]*(\d+)/g;
@@ -99,6 +102,11 @@ function norm(s) {
 
 function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// "French, German" or "Pistols/Rifles" into specialty entries
+function toSpecs(text) {
+  return text.split(/[,/]/).map(s => ({ name: s.trim(), desc: '' })).filter(s => s.name);
 }
 
 function titleCase(s) {
@@ -237,7 +245,7 @@ export function parseStatBlock(text) {
       // Max, not overwrite: a merged ability may already have raised this key
       res.system.abilities[key] = Math.max(res.system.abilities[key] ?? 0, entry.value);
       if (entry.spec) {
-        res.specialties[`abilities--${key}`] = entry.spec.split(/[,/]/).map(s => ({ name: s.trim(), desc: '' })).filter(s => s.name);
+        res.specialties[`abilities--${key}`] = toSpecs(entry.spec);
       }
       return;
     }
@@ -247,17 +255,18 @@ export function parseStatBlock(text) {
       return;
     }
     let pretty = titleCase(entry.name);
+    let specs = [];
     if (CATCHALL_ABILITIES[n] && entry.spec) {
       pretty = titleCase(entry.spec);
       column = CATCHALL_ABILITIES[n];
     } else if (entry.spec.length > 30) {
-      // sixteen languages don't fit in a trait name
+      // sixteen languages don't fit beside a trait name
       res.bioLines.push(`<p><b>${esc(pretty)}:</b> ${esc(entry.spec)}</p>`);
     } else if (entry.spec) {
-      pretty = `${pretty} (${entry.spec})`;
+      specs = toSpecs(entry.spec);
     }
-    res.customAbilities.push({ name: pretty, group: column, rating: entry.value });
-    res.report.customs.push(`${pretty} ${entry.value}`);
+    res.customAbilities.push({ name: pretty, group: column, rating: entry.value, specs });
+    res.report.customs.push(`${pretty}${specs.length ? ` (${entry.spec})` : ''} ${entry.value}`);
   };
 
   const addPath = (entry, category) => {
@@ -392,6 +401,9 @@ export function parseStatBlock(text) {
         else missing.push(name);
       }
       if (missing.length) toBio(label, missing.join(', '));
+    } else if (label === 'glamour') {
+      // only a faerie sheet has a place for it; anywhere else it is a Bio line
+      res.glamour = { label, value };
     } else if (label === 'name') {
       res.name = value;
     } else {
@@ -412,6 +424,14 @@ function resolvePath(name) {
   return game.items?.find(i => i.type === 'enlightenment' && norm(i.name) === n)?.name ?? null;
 }
 
+// A faerie's Glamour is its pool; on any other sheet the line goes to the Bio
+function placeGlamour(parsed, sys, type, bioLines) {
+  if (!parsed.glamour) return;
+  const n = parseInt(parsed.glamour.value, 10);
+  if (type === 'faerie' && !Number.isNaN(n)) sys.blood = { value: n, max: n };
+  else bioLines.push(`<p><b>Glamour:</b> ${esc(parsed.glamour.value)}</p>`);
+}
+
 // Parse results that depend on the running world, shared by both import modes
 function resolveMorality(parsed, sys, bioLines) {
   if (!parsed.morality) return;
@@ -421,6 +441,29 @@ function resolveMorality(parsed, sys, bioLines) {
   } else {
     bioLines.push(`<p><b>Morality:</b> ${esc(parsed.morality.name)} ${parsed.morality.rating}</p>`);
     parsed.report.notes.push(`${parsed.morality.name} is not in the path list: rating kept, path noted in Bio`);
+  }
+}
+
+// Mortals have no virtues or generation, ghouls no clan: keep to the type's
+// own fields and note what the sheet has no place for
+function keepTypeFields(sys, type, report) {
+  const fields = CONFIG.Actor.dataModels[type]?.schema.fields;
+  if (!fields) return;
+  const lost = [];
+  for (const k of Object.keys(sys)) {
+    if (k in fields) continue;
+    const v = sys[k];
+    delete sys[k];
+    const blank = v && typeof v === 'object' && !Object.keys(v).length;
+    if (k !== 'pathName' && !blank) lost.push(FIELD_LABELS[k] ?? titleCase(k));
+  }
+  if (lost.length) report.notes.push(`No place on a ${type} sheet, left out: ${lost.join(', ')}`);
+
+  // a ghoul's pool is far smaller than a vampire's
+  if (sys.blood) {
+    const b = fields.blood.fields;
+    sys.blood.max = Math.min(Math.max(sys.blood.max, b.max.min), b.max.max);
+    sys.blood.value = Math.min(sys.blood.value, b.value.max);
   }
 }
 
@@ -441,27 +484,41 @@ async function whisperReport(actor, parsed, lead) {
   });
 }
 
-async function createFromParse(parsed, { name, clan } = {}) {
+async function createFromParse(parsed, { name, clan, type = 'vampire' } = {}) {
   const sys = foundry.utils.deepClone(parsed.system);
   const bioLines = [...parsed.bioLines];
-  if (clan) sys.clan = clan;
+  if (clan && type === 'vampire') sys.clan = clan;
   resolveMorality(parsed, sys, bioLines);
-  if (bioLines.length) sys.bio = bioLines.join('');
-  if (parsed.customAbilities.length) {
-    sys.customAbilities = parsed.customAbilities.map(a => ({ ...a, id: foundry.utils.randomID() }));
+  placeGlamour(parsed, sys, type, bioLines);
+  // a faerie's dots may run past five: the sheet's cap follows the highest trait
+  if (type === 'faerie') {
+    sys.traitCap = Math.min(Math.max(5, ...Object.values(sys.attributes), ...Object.values(sys.abilities)), 10);
   }
-  // Fill the tank to the generation's cap; derived data holds the real max
-  const gen = sys.generation ?? 13;
-  const maxBlood = CONFIG.VTM?.generationTable?.[gen]?.maxBlood ?? 10;
-  sys.blood ??= { value: maxBlood, max: maxBlood };
+  if (bioLines.length) sys.bio = bioLines.join('');
+  // a custom ability's specialties are filed under the id it gets here
+  const specialties = { ...parsed.specialties };
+  if (parsed.customAbilities.length) {
+    sys.customAbilities = parsed.customAbilities.map(({ specs, ...a }) => {
+      const id = foundry.utils.randomID();
+      if (specs.length) specialties[`custom--${id}`] = specs;
+      return { ...a, id };
+    });
+  }
+  if (type === 'vampire') {
+    // Fill the tank to the generation's cap; derived data holds the real max
+    const gen = sys.generation ?? 13;
+    const maxBlood = CONFIG.VTM?.generationTable?.[gen]?.maxBlood ?? 10;
+    sys.blood ??= { value: maxBlood, max: maxBlood };
+  }
+  keepTypeFields(sys, type, parsed.report);
 
   const flags = {};
-  if (Object.keys(parsed.specialties).length) flags.specialties = parsed.specialties;
-  if (parsed.virtueLabels) flags.virtueLabels = parsed.virtueLabels;
+  if (Object.keys(specialties).length) flags.specialties = specialties;
+  if (parsed.virtueLabels && sys.virtues) flags.virtueLabels = parsed.virtueLabels;
 
   const actor = await Actor.create({
     name: name || parsed.name || 'Imported Character',
-    type: 'vampire',
+    type,
     system: sys,
     items: parsed.items,
     flags: Object.keys(flags).length ? { 'vtm-v20': flags } : {},
@@ -477,13 +534,22 @@ async function applyToActor(actor, parsed) {
   const sys = foundry.utils.deepClone(parsed.system);
   const bioLines = [...parsed.bioLines];
   resolveMorality(parsed, sys, bioLines);
+  placeGlamour(parsed, sys, actor.type, bioLines);
 
+  const specialties = { ...parsed.specialties };
   if (parsed.customAbilities.length) {
     const list = (actor.system.customAbilities ?? []).map(a => ({ ...a }));
-    for (const c of parsed.customAbilities) {
-      const hit = list.find(a => a.group === c.group && norm(a.name) === norm(c.name));
-      if (hit) hit.rating = c.rating;
-      else list.push({ ...c, id: foundry.utils.randomID() });
+    for (const { specs, ...c } of parsed.customAbilities) {
+      // older imports carried the specialty inside the name: "Acting (Shakespeare)"
+      const oldName = norm(`${c.name} ${specs.map(s => s.name).join(' ')}`);
+      let hit = list.find(a => a.group === c.group && [norm(c.name), oldName].includes(norm(a.name)));
+      if (hit) {
+        hit.rating = c.rating;
+        if (norm(hit.name) !== norm(c.name)) hit.name = c.name;
+      } else {
+        list.push(hit = { ...c, id: foundry.utils.randomID() });
+      }
+      if (specs.length) specialties[`custom--${hit.id}`] = specs;
     }
     sys.customAbilities = list;
   }
@@ -492,15 +558,11 @@ async function applyToActor(actor, parsed) {
   const fresh = bioLines.filter(l => !oldBio.includes(l));
   if (fresh.length) sys.bio = oldBio + fresh.join('');
 
-  // Mortals have no virtues or generation, ghouls no clan: keep to this type's fields
-  const fields = actor.system.schema?.fields;
-  if (fields) {
-    for (const k of Object.keys(sys)) if (!(k in fields)) delete sys[k];
-  }
+  keepTypeFields(sys, actor.type, parsed.report);
 
   const update = { system: sys };
-  if (Object.keys(parsed.specialties).length) {
-    update['flags.vtm-v20.specialties'] = { ...(actor.getFlag('vtm-v20', 'specialties') || {}), ...parsed.specialties };
+  if (Object.keys(specialties).length) {
+    update['flags.vtm-v20.specialties'] = { ...(actor.getFlag('vtm-v20', 'specialties') || {}), ...specialties };
   }
   if (parsed.virtueLabels) {
     update['flags.vtm-v20.virtueLabels'] = {
@@ -525,11 +587,18 @@ async function applyToActor(actor, parsed) {
   return actor;
 }
 
-// With an actor the block is applied to it; without one a new vampire is made
+// With an actor the block is applied to it; without one a new character of
+// the picked type is made
 export function importStatBlockDialog({ actor = null } = {}) {
   const fields = actor ? '' : `
       <div style="display:flex;gap:8px;margin-bottom:6px;">
         <input type="text" class="sbi-name" placeholder="Character name" style="flex:1;" />
+        <select class="sbi-type" style="width:100px;">
+          <option value="vampire">Vampire</option>
+          <option value="ghoul">Ghoul</option>
+          <option value="mortal">Mortal</option>
+          <option value="faerie">Faerie</option>
+        </select>
         <input type="text" class="sbi-clan" placeholder="Clan (optional)" style="width:140px;" />
       </div>`;
   const hint = actor
@@ -560,6 +629,7 @@ export function importStatBlockDialog({ actor = null } = {}) {
               await createFromParse(parsed, {
                 name: el.querySelector('.sbi-name').value.trim(),
                 clan: el.querySelector('.sbi-clan').value.trim(),
+                type: el.querySelector('.sbi-type').value,
               });
             }
           } catch (err) {
@@ -571,6 +641,14 @@ export function importStatBlockDialog({ actor = null } = {}) {
       cancel: { icon: '<i class="fas fa-times"></i>', label: 'Cancel' },
     },
     default: 'import',
+    render: dlg => {
+      // only vampires have a clan to fill in
+      const el = dlg[0];
+      const type = el.querySelector('.sbi-type');
+      type?.addEventListener('change', () => {
+        el.querySelector('.sbi-clan').style.display = type.value === 'vampire' ? '' : 'none';
+      });
+    },
   }, { classes: ['vtm-v20', 'dialog'], width: 520 }).render(true);
 }
 

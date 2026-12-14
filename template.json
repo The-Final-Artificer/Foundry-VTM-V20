@@ -1,9 +1,10 @@
 {
   "Actor": {
-    "types": ["vampire", "ghoul", "mortal"],
+    "types": ["vampire", "ghoul", "mortal", "faerie"],
     "vampire": {},
     "ghoul": {},
-    "mortal": {}
+    "mortal": {},
+    "faerie": {}
   },
   "Item": {
     "types": ["discipline", "background", "merit", "weapon", "armor", "equipment", "container", "path", "ritual", "clan", "enlightenment"],

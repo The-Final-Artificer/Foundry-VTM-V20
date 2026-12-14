@@ -1,6 +1,7 @@
 import { VTM } from './module/config.mjs';
 import { VampireData } from './module/vampire-data.mjs';
 import { MortalData } from './module/mortal-data.mjs';
+import { FaerieData } from './module/faerie-data.mjs';
 import { GhoulData } from './module/ghoul-data.mjs';
 import { DisciplineData, BackgroundData, MeritData, WeaponData, ArmorData, EquipmentData, ContainerData, PathData, RitualData, ClanData, EnlightenmentData } from './module/item-data.mjs';
 import { VampireSheet } from './module/vampire-sheet.mjs';
@@ -16,6 +17,7 @@ import { populateCompendiums, registerCompendiumSettings, WEAPONS } from './modu
 import { registerAuthenticSettings } from './module/authentic-store.mjs';
 import { registerStatblockImport } from './module/statblock-import.mjs';
 import { AuthenticTextManager } from './module/authentic-manager.mjs';
+import { DisciplineRefreshMenu } from './module/discipline-refresh.mjs';
 import { ChargenWizard } from './module/chargen.mjs';
 import { countDamage, rebuildTrack } from './module/health-track.mjs';
 import {
@@ -282,6 +284,7 @@ Hooks.once('init', () => {
   CONFIG.Actor.dataModels.vampire = VampireData;
   CONFIG.Actor.dataModels.ghoul = GhoulData;
   CONFIG.Actor.dataModels.mortal = MortalData;
+  CONFIG.Actor.dataModels.faerie = FaerieData;
   CONFIG.Item.dataModels.discipline = DisciplineData;
   CONFIG.Item.dataModels.background = BackgroundData;
   CONFIG.Item.dataModels.merit = MeritData;
@@ -310,7 +313,7 @@ Hooks.once('init', () => {
   };
 
   Actors.registerSheet('vtm-v20', VampireSheet, {
-    types: ['vampire', 'ghoul', 'mortal'],
+    types: ['vampire', 'ghoul', 'mortal', 'faerie'],
     makeDefault: true,
     label: 'VTM.SheetVampire'
   });
@@ -339,6 +342,15 @@ Hooks.once('init', () => {
     hint: 'Own the book? Paste its text here to replace the shipped descriptions with the originals, locally in this world.',
     icon: 'fas fa-book-open',
     type: AuthenticTextManager,
+    restricted: true,
+  });
+
+  game.settings.registerMenu('vtm-v20', 'disciplineRefreshMenu', {
+    name: 'Refresh Disciplines',
+    label: 'Refresh Character Disciplines',
+    hint: 'Characters keep their own copy of each discipline. This brings the costs, dice pools and difficulties of older copies in line with the compendium.',
+    icon: 'fas fa-sync',
+    type: DisciplineRefreshMenu,
     restricted: true,
   });
 

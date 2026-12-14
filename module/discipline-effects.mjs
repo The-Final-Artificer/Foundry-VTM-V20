@@ -44,6 +44,12 @@ export function celerityRawMode() {
   catch { return false; }
 }
 
+// What a character pays for Disciplines with. The fae spend Glamour wherever
+// a power calls for blood (V20 p. 383).
+export function poolName(actor) {
+  return actor?.type === 'faerie' ? 'Glamour' : 'blood';
+}
+
 export function isDisciplineActive(actor, name) {
   const active = actor?.getFlag('vtm-v20', 'activeDisciplines') || [];
   return active.includes(String(name || '').toLowerCase());

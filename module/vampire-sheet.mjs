@@ -9,7 +9,7 @@ import { importStatBlockDialog } from './statblock-import.mjs';
 import { archetypeInfo } from './archetypes-data.mjs';
 import { archetypeAuthentic, clanAuthentic, traitAuthentic } from './authentic-store.mjs';
 import { clanWeaknessInfo, clanItemInfo, clanOptions } from './clan-weaknesses.mjs';
-import { disciplineLevel, physicalLevel, isDisciplineActive, potenceLevel, potenceAutoSuccesses, celerityLevel, celerityRawMode, effectiveTraitValue, effectiveStrength, faithLevel, usesStrengthTrait } from './discipline-effects.mjs';
+import { poolName, disciplineLevel, physicalLevel, isDisciplineActive, potenceLevel, potenceAutoSuccesses, celerityLevel, celerityRawMode, effectiveTraitValue, effectiveStrength, faithLevel, usesStrengthTrait } from './discipline-effects.mjs';
 import { exportSheet } from './sheet-export.mjs';
 import { promptElderChoice } from './item-sheet.mjs';
 import { computeCarry } from './movement.mjs';
@@ -245,6 +245,10 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
     ctx.isGhoul = actor.type === 'ghoul';
     // Vampires and ghouls share the blood pool, advantages tab and frenzy machinery
     ctx.hasBlood = actor.type === 'vampire' || actor.type === 'ghoul';
+    // The fae pay for their Disciplines out of Glamour, tracked like a blood pool
+    ctx.isFae = actor.type === 'faerie';
+    ctx.hasPool = ctx.hasBlood || ctx.isFae;
+    ctx.poolLabel = ctx.isFae ? 'Glamour' : 'Blood';
     ctx.targetingEnabled = actor.getFlag('vtm-v20', 'targetingEnabled') === true;
     const flankMode = actor.getFlag('vtm-v20', 'flankMode');
     ctx.flankAttack = flankMode === 'flank';
@@ -263,9 +267,13 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
       { label: game.i18n.localize('VTM.Mental'), traits: this._prep(VTM.attributes.mental, sys.attributes, 'attributes') },
     ];
     // Hobby Talents, Professional Skills, Expert Knowledges land under their column
+    const specs = actor.getFlag('vtm-v20', 'specialties') || {};
     const customFor = group => (sys.customAbilities || [])
       .filter(a => a.group === group && a.name)
-      .map(a => ({ label: a.name, value: a.rating || 0, rollKey: `custom.${a.id}`, path: `custom:${a.id}` }));
+      .map(a => ({
+        label: a.name, value: a.rating || 0, rollKey: `custom.${a.id}`, path: `custom:${a.id}`,
+        specKey: `custom--${a.id}`, specialties: specs[`custom--${a.id}`] || [], canSpecialize: true,
+      }));
     ctx.abilGroups = [
       { label: game.i18n.localize('VTM.Talents'), traits: this._prep(VTM.abilities.talents, sys.abilities, 'abilities'), customs: customFor('talents') },
       { label: game.i18n.localize('VTM.Skills'), traits: this._prep(VTM.abilities.skills, sys.abilities, 'abilities'), customs: customFor('skills') },
@@ -455,6 +463,7 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
         skill: `abilities.${skillKey}`,
         isRanged, range: w.system.range, capacity: w.system.capacity,
         rate: w.system.rate, fullAuto: w.system.fullAuto || '', burst: !!w.system.burst, firearm: !!w.system.firearm, ammoLabel: ammoLabel(w.system),
+        coldIron: !!w.system.coldIron,
         offHand: !!w.system.offHand,
         note: w.system.offHand ? (ctx.ambidextrous ? 'Off hand (Ambidextrous: no penalty)' : 'Off hand: +1 difficulty') : '',
       });
@@ -529,6 +538,19 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
         damageFormula: 'special', isRanged: false,
         elderPower: { disc: 'animalism', power: 'unchain the beast' },
         note: '3 blood, eye contact. Soaked normally.',
+      });
+    }
+    if (this._knowsElder('dementation', 'personal scourge')) {
+      const manip = effectiveTraitValue(actor, 'attributes.manipulation');
+      const emp = effectiveTraitValue(actor, 'abilities.empathy');
+      attacks.push({
+        id: 'personal-scourge', name: 'Personal Scourge',
+        icon: 'fa-brain',
+        pool: `Man + Empathy (${manip + emp})`,
+        damage: 'own Willpower', damageType: 'lethal',
+        damageFormula: 'special', isRanged: false,
+        elderPower: { disc: 'dementation', power: 'personal scourge' },
+        note: '2 WP, touch or eye contact. Soaked with Humanity only.',
       });
     }
     attacks.push({
@@ -2027,6 +2049,14 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
     const prev = actor.system.customAbilities || [];
     const next = result.map(a => ({ ...a, rating: prev.find(p => p.id === a.id)?.rating || 0 }));
     await actor.update({ 'system.customAbilities': next });
+
+    // A removed ability takes its specialties with it
+    const specs = { ...(actor.getFlag('vtm-v20', 'specialties') || {}) };
+    const gone = prev.map(p => `custom--${p.id}`).filter(k => k in specs && !next.some(n => k === `custom--${n.id}`));
+    if (!gone.length) return;
+    for (const k of gone) delete specs[k];
+    await actor.unsetFlag('vtm-v20', 'specialties');
+    if (Object.keys(specs).length) await actor.setFlag('vtm-v20', 'specialties', specs);
   }
 
   // True while the viewed combat has started and lists this actor
@@ -2394,11 +2424,11 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
     drawer.querySelectorAll('.targeting-drawer-opt').forEach(opt => {
       opt.addEventListener('click', ev => {
         const key = opt.dataset.key;
-        // The Head pill selects its row and flips the headshot aim; picking
-        // a row normally clears it.
+        // The Head pill selects its row and flips the headshot aim. Clicking
+        // the row itself leaves it alone; only moving to another row drops it.
         if (ev.target.closest('.opt-headshot')) {
           this._targetingHeadshot = this._targetingChoice === key ? !this._targetingHeadshot : true;
-        } else {
+        } else if (this._targetingChoice !== key) {
           this._targetingHeadshot = false;
         }
         this._targetingChoice = key;
@@ -3245,23 +3275,28 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
       if (key === 'virtues.conscience' && /conviction/i.test(vLabels?.conscience || '')) lookup = 'virtues.conviction';
       else if (key === 'virtues.selfControl' && /instinct/i.test(vLabels?.selfControl || '')) lookup = 'virtues.instinct';
       const descs = traitAuthentic(lookup) || TRAIT_DESCRIPTIONS[lookup];
-      if (!descs) return;
-      let val;
-      if (key === 'willpower') val = this.document.system.willpower.max;
-      else if (key === 'humanity') val = this.document.system.humanity;
-      else val = effectiveTraitValue(this.document, key);
-      const idx = val - (key === 'humanity' ? 0 : 1);
-      const base = descs[Math.min(idx, descs.length - 1)] ?? '';
-
-      // Append specialty descriptions if any exist
       const specKey = key.replace('.', '--');
       const allSpecs = this.document.getFlag('vtm-v20', 'specialties') || {};
       const traitSpecs = (allSpecs[specKey] || []).filter(s => s.desc);
+      // Custom abilities have no ladder text, only what their specialties say
+      if (!descs && !traitSpecs.length) return;
+
+      let base = '';
+      if (descs) {
+        let val;
+        if (key === 'willpower') val = this.document.system.willpower.max;
+        else if (key === 'humanity') val = this.document.system.humanity;
+        else val = effectiveTraitValue(this.document, key);
+        const idx = val - (key === 'humanity' ? 0 : 1);
+        base = descs[Math.min(idx, descs.length - 1)] ?? '';
+      }
+
+      // Append specialty descriptions if any exist
       if (traitSpecs.length) {
         const specHtml = traitSpecs.map(s =>
           `<div class="tip-spec"><span class="tip-spec-name">${s.name}:</span> ${s.desc}</div>`
         ).join('');
-        tip.innerHTML = `<div>${base}</div><div class="tip-specs">${specHtml}</div>`;
+        tip.innerHTML = `${base ? `<div>${base}</div>` : ''}<div class="tip-specs">${specHtml}</div>`;
       } else {
         tip.textContent = base;
       }
@@ -4759,6 +4794,8 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
         await this._rollElderPower('animalism', 'taunt the caged beast');
       } else if (action.attackId === 'unchain-beast') {
         await this._rollElderPower('animalism', 'unchain the beast');
+      } else if (action.attackId === 'personal-scourge') {
+        await this._rollElderPower('dementation', 'personal scourge');
       } else if (action.attackId === 'unarmed' || action.attackId === 'kick') {
         const isKick = action.attackId === 'kick';
         const atk = {
@@ -4813,6 +4850,7 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
               damageType: w.system.damageType || 'lethal',
               skill: `abilities.${isRanged ? 'firearms' : 'melee'}`,
               isRanged, firearm: !!w.system.firearm, range: w.system.range, capacity: w.system.capacity,
+              coldIron: !!w.system.coldIron,
             };
             const result = await rollAttack(actor, atk, { poolOverride: poolForAction, targeting, poolNote, adjust });
             if (result === false) return;
@@ -5543,7 +5581,7 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
     const choice = await new Promise(resolve => {
       new Dialog({
         title: 'Celerity',
-        content: '<p style="margin:8px 0;color:#ddd;">Spend 1 Blood point to Activate:</p>',
+        content: `<p style="margin:8px 0;color:#ddd;">Spend 1 ${poolName(actor)} to activate:</p>`,
         buttons: {
           burst: {
             label: burstOn ? 'Deactivate Movement Burst' : `Movement Burst: speed x${mult}`,
@@ -5660,7 +5698,7 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
 
     const n = await new Promise(resolve => {
       let html = '<div style="margin:8px 0;color:#ddd;">';
-      html += `<p>One blood point per extra action, up to your Celerity of <b>${cel}</b>. This spending may pass your per-turn generation limit.</p>`;
+      html += `<p>One point of ${poolName(actor)} per extra action, up to your Celerity of <b>${cel}</b>. This spending may pass your per-turn limit.</p>`;
       html += '<p>Extra actions use their own full dice pool, must be physical, cannot be split, and resolve at the end of the round. Your regular action may still split as normal. Every dot used stops adding to Dexterity rolls this round.</p>';
       html += `<input type="range" min="1" max="${maxN}" value="${maxN}" class="raw-cel-slider" style="width:100%;" />`;
       html += `<div style="text-align:center;font-size:18px;font-weight:bold;color:var(--vtm-gold,#c9a959);" class="raw-cel-val">${maxN}</div></div>`;
@@ -5668,7 +5706,7 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
         title: 'Celerity: Extra Actions',
         content: html,
         buttons: {
-          ok: { icon: '<i class="fas fa-forward"></i>', label: 'Spend Blood', callback: dlg => resolve(parseInt(dlg[0].querySelector('.raw-cel-slider').value) || 0) },
+          ok: { icon: '<i class="fas fa-forward"></i>', label: 'Spend', callback: dlg => resolve(parseInt(dlg[0].querySelector('.raw-cel-slider').value) || 0) },
           cancel: { label: 'Cancel', callback: () => resolve(0) },
         },
         default: 'ok',
@@ -5689,7 +5727,7 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
       await actor.setFlag('vtm-v20', 'activeDisciplines', [...active, 'celerity']);
     }
     this._playHealAnimation();
-    ui.notifications.info(`Celerity: ${n} extra action${n > 1 ? 's' : ''} this round for ${n} blood.`);
+    ui.notifications.info(`Celerity: ${n} extra action${n > 1 ? 's' : ''} this round for ${n} ${poolName(actor)}.`);
     this.render();
   }
 
@@ -6368,7 +6406,7 @@ export class VampireSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
     // Only Fortitude soaks fire; mortals and Fortitude-less Kindred just burn.
     // Ghouls count: their borrowed Fortitude holds against flame too.
     const fort = Array.from(actor.items).find(i => i.type === 'discipline' && i.name.toLowerCase() === 'fortitude');
-    const fortLevel = ['vampire', 'ghoul'].includes(actor.type) ? physicalLevel(fort) : 0;
+    const fortLevel = ['vampire', 'ghoul', 'faerie'].includes(actor.type) ? physicalLevel(fort) : 0;
 
     let roll = null;
     let soakDice = [];

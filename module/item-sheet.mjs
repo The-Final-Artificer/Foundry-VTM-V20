@@ -2,6 +2,7 @@ import { VTM } from './config.mjs';
 import { applyHealthDamage } from './combat.mjs';
 import { DISCIPLINES } from './compendiums.mjs';
 import { costWaiver, elderPowerAction } from './elder-powers.mjs';
+import { poolName } from './discipline-effects.mjs';
 
 const { HandlebarsApplicationMixin } = foundry.applications.api;
 const { ItemSheetV2 } = foundry.applications.sheets;
@@ -23,8 +24,9 @@ export async function confirmAndSpend(actor, costStr, powerName) {
   const blood = actor.system.blood;
   const wpVal = actor.system.willpower?.value ?? 0;
 
+  const pool = poolName(actor);
   if (cost.blood > 0 && (!blood || blood.value < cost.blood)) {
-    ui.notifications.warn('Not enough blood.');
+    ui.notifications.warn(`Not enough ${pool}.`);
     return false;
   }
   if (cost.wp > 0 && wpVal < cost.wp) {
@@ -35,14 +37,14 @@ export async function confirmAndSpend(actor, costStr, powerName) {
   let content;
   if (cost.variable) {
     content = `<div style="text-align:center;margin:8px 0">
-      <label>Blood to spend for <b>${powerName}</b>:</label><br/>
+      <label>How much ${pool} to spend on <b>${powerName}</b>:</label><br/>
       <input type="number" class="var-blood" value="${cost.blood}" min="${cost.blood}" max="${blood.value}"
         style="width:60px;text-align:center;margin-top:6px"/>
       ${cost.wp ? `<br/><small>Also costs ${cost.wp} Willpower</small>` : ''}
     </div>`;
   } else {
     const parts = [];
-    if (cost.blood) parts.push(`${cost.blood} blood`);
+    if (cost.blood) parts.push(`${cost.blood} ${pool}`);
     if (cost.wp) parts.push(`${cost.wp} Willpower`);
     content = `<p style="text-align:center;margin:10px 0">Spend <b>${parts.join(' and ')}</b> to use <b>${powerName}</b>?</p>`;
   }
@@ -72,7 +74,7 @@ export async function confirmAndSpend(actor, costStr, powerName) {
 
   const bloodSpend = typeof result === 'number' ? result : cost.blood;
   if (bloodSpend > (blood?.value || 0)) {
-    ui.notifications.warn('Not enough blood.');
+    ui.notifications.warn(`Not enough ${pool}.`);
     return false;
   }
 
@@ -105,7 +107,7 @@ export async function whisperActivation(actor, powerName, detail, costStr, showA
   const cost = parseCost(costStr);
   if (cost) {
     const parts = [];
-    if (cost.blood) parts.push(`${cost.blood} blood spent (${actor.system.blood?.value ?? 0} remaining)`);
+    if (cost.blood) parts.push(`${cost.blood} ${poolName(actor)} spent (${actor.system.blood?.value ?? 0} remaining)`);
     if (cost.wp) parts.push(`${cost.wp} Willpower spent (${actor.system.willpower?.value ?? 0} remaining)`);
     costLine = parts.join(', ');
   }

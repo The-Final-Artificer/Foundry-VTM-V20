@@ -92,6 +92,27 @@ async function promptTargetingArmorChoice({ attackerName, defenderName, weaponNa
   });
 }
 
+// The attacker's side of the armor question. A silent wait looks like a dead
+// button and gets clicked again, so say what the roll is waiting for.
+function showArmorWait(defenderName, targeting) {
+  const dlg = new Dialog({
+    title: 'Targeted Attack',
+    content: `
+      <div class="vtm-roll-dialog gm-targeting-dialog">
+        <p class="gm-targeting-intro"><i class="fas fa-hourglass-half"></i> Waiting for the Storyteller.</p>
+        <div class="gm-targeting-summary">
+          Your attack on <strong>${defenderName}</strong> (${targeting.label}) is on hold while the Storyteller decides whether it gets past armor.<br>
+          The roll goes out as soon as they answer, and your attack buttons stay locked until then. After 30 seconds without an answer, armor applies.
+        </div>
+      </div>
+    `,
+    buttons: { ok: { icon: '<i class="fas fa-check"></i>', label: 'OK' } },
+    default: 'ok',
+  }, { classes: ['vtm-v20', 'dialog', 'roll-dialog', 'vtm-gm-targeting-dialog'], width: 410 });
+  dlg.render(true);
+  return dlg;
+}
+
 async function requestGmTargetingArmorChoice(attacker, defender, atk, targeting) {
   if (!targeting || !defender) return false;
 
@@ -111,13 +132,21 @@ async function requestGmTargetingArmorChoice(attacker, defender, atk, targeting)
   }
 
   const requestId = foundry.utils.randomID();
+  const wait = showArmorWait(defender.name, targeting);
+  // attack buttons grey out until the answer is in
+  document.body.classList.add('vtm-armor-wait');
   const result = new Promise(resolve => {
-    TARGETING_ARMOR_REQUESTS.set(requestId, resolve);
+    const done = v => {
+      document.body.classList.remove('vtm-armor-wait');
+      wait.close();
+      resolve(v);
+    };
+    TARGETING_ARMOR_REQUESTS.set(requestId, done);
     window.setTimeout(() => {
       if (!TARGETING_ARMOR_REQUESTS.has(requestId)) return;
       TARGETING_ARMOR_REQUESTS.delete(requestId);
       ui.notifications.warn('Targeted attack armor decision timed out. Armor will apply.');
-      resolve(false);
+      done(false);
     }, 30000);
   });
 
@@ -384,12 +413,24 @@ function tentacleSoakPool(actor, dmgType) {
   return { pool: Math.max(sta + fort, 1), parts, difficulty: 6, canSoak: true };
 }
 
-export function computeSoakPool(actor, { dmgType, fireOrSunlight = false, bypassArmor = false } = {}) {
+export function computeSoakPool(actor, { dmgType, fireOrSunlight = false, bypassArmor = false, coldIron = false } = {}) {
   if (isTentacle(actor)) return tentacleSoakPool(actor, dmgType);
   const stamina = effectiveTraitValue(actor, 'attributes.stamina');
   const items = Array.from(actor.items);
   const fort = items.find(i => i.type === 'discipline' && i.name.toLowerCase() === 'fortitude');
   const fortLevel = physicalLevel(fort);
+
+  // The fae (p. 383) soak bashing and lethal like anyone hardy, which the
+  // general case below already does. Cold iron goes straight through, and
+  // the only aggravated damage they know is fire, which takes Fortitude.
+  if (actor.type === 'faerie') {
+    if (coldIron) return { pool: 0, parts: ['Cold iron: the fae cannot soak it'], difficulty: 6, canSoak: false };
+    if (dmgType === 'aggravated') {
+      return fortLevel
+        ? { pool: fortLevel, parts: [`Fort ${fortLevel}`], difficulty: 6, canSoak: true }
+        : { pool: 0, parts: ['No Fortitude, cannot soak fire'], difficulty: 6, canSoak: false };
+    }
+  }
   const armorRating = items.filter(i => i.type === 'armor' && i.system.equipped)
     .reduce((s, i) => s + (i.system.rating || 0), 0);
 
@@ -589,6 +630,12 @@ export function getCondition(actor) {
 // ── Phase 1: Attack Roll ────────────────────────────────────────────
 
 export async function rollAttack(attacker, atk, options = {}) {
+  // One armor question at a time: the roll already on hold goes out first
+  if (TARGETING_ARMOR_REQUESTS.size) {
+    ui.notifications.info('Your last attack is still waiting for the Storyteller.');
+    return false;
+  }
+
   // Bite: choose between tearing flesh and the Kiss before anything rolls
   let biteKiss = false;
   if (atk.bite) {
@@ -772,6 +819,7 @@ export async function rollAttack(attacker, atk, options = {}) {
         attackSkill: atk.skill || null,
         isRanged: atk.isRanged,
         isFirearm: !!atk.firearm,
+        coldIron: !!atk.coldIron,
         targetingDamageMod: targeting?.damageMod || 0,
         targetingLabel: targeting?.label || null,
         targetingHeadshot: targeting?.headshot || false,
@@ -856,6 +904,7 @@ export async function rollAttack(attacker, atk, options = {}) {
       attackSkill: atk.skill || null,
       isRanged: atk.isRanged,
       isFirearm: !!atk.firearm,
+      coldIron: !!atk.coldIron,
       targetingDamageMod: targeting?.damageMod || 0,
       targetingLabel: targeting?.label || null,
       targetingHeadshot: targeting?.headshot || false,
@@ -1333,6 +1382,7 @@ export async function rollDefense(msg) {
     targetingLabel: c.targetingLabel || null,
     targetingHeadshot: c.targetingHeadshot || false,
     bypassArmor: c.bypassArmor === true,
+    coldIron: c.coldIron === true,
     isBite: c.isBite === true, biteKiss: c.biteKiss === true, isClinch: c.isClinch === true,
     isDisarm: c.isDisarm === true, isHold: c.isHold === true, isSweep: c.isSweep === true, isTackle: c.isTackle === true,
   };
@@ -2004,9 +2054,34 @@ export async function rollDamage(msg) {
   const firearmDowngrade = !!c.isFirearm && defender.type === 'vampire'
     && String(dt).toLowerCase() === 'lethal' && !headShot;
   if (firearmDowngrade) dt = 'bashing';
-  const firearmNote = firearmDowngrade
+  let firearmNote = firearmDowngrade
     ? 'Gunfire is bashing against Kindred.'
     : (c.isFirearm && defender.type === 'vampire' && headShot ? 'Head shot: bullets stay lethal.' : null);
+
+  // The fae take aggravated damage from fire alone: claws, fangs and the like
+  // are lethal to them. Cold iron is the other thing they fear.
+  const isFae = defender.type === 'faerie';
+  if (isFae && String(dt).toLowerCase() === 'aggravated') {
+    // a bite is never fire, no need to ask
+    const fire = !c.isBite && await new Promise(resolve => {
+      new Dialog({
+        title: 'Aggravated Damage Source',
+        content: `<p style="margin:8px 0">Is this damage from <b>fire</b>?</p>
+          <p style="font-size:11px;color:#999">Faeries take aggravated damage only from fire. Anything else is lethal to them.</p>`,
+        buttons: {
+          yes: { icon: '<i class="fas fa-fire"></i>', label: 'Fire', callback: () => resolve(true) },
+          no: { icon: '<i class="fas fa-paw"></i>', label: 'Teeth / Claws / Other', callback: () => resolve(false) },
+        },
+        default: 'no',
+        close: () => resolve(false),
+      }, { classes: ['vtm-v20', 'dialog'], width: 340 }).render(true);
+    });
+    if (!fire) {
+      dt = 'lethal';
+      firearmNote = 'Only fire is aggravated to the fae: lethal instead.';
+    }
+  }
+  if (isFae && c.coldIron) firearmNote = 'Cold iron: the fae cannot soak it.';
   const damageType = String(dt).toLowerCase();
 
   // Disarm: the damage roll is measured against the target's effective
@@ -2074,7 +2149,7 @@ export async function rollDamage(msg) {
     });
   }
 
-  const soakData = computeSoakPool(defender, { dmgType: damageType, fireOrSunlight, bypassArmor: !!c.bypassArmor });
+  const soakData = computeSoakPool(defender, { dmgType: damageType, fireOrSunlight, bypassArmor: !!c.bypassArmor, coldIron: !!c.coldIron });
   const sp = soakData.pool;
 
   let soakRoll = null;

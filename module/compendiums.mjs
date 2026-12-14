@@ -1359,6 +1359,21 @@ const RITUAL_CATEGORIES = [
 
 // Chapter Nine's mortal antagonist templates (p. 369-377), ready to drop on
 // the table. Gear comes embedded so the combat tab works out of the box.
+// A template's Disciplines are the compendium's own entries with the dots filled in
+function withDots(name, level) {
+  const d = DISCIPLINES.find(x => x.name === name);
+  return { ...d, system: { ...structuredClone(d.system), level } };
+}
+
+// What the book says holds for every faerie, repeated on each template's Bio
+const FAE_NOTES = `<p><b>Faerie rules</b></p>
+<ul>
+<li>Heals like a mortal. Soaks lethal damage, and bashing damage is not halved.</li>
+<li>Only fire deals aggravated damage. Damage from a cold iron weapon cannot be soaked.</li>
+<li>Glamour pays for Disciplines wherever a power asks for blood.</li>
+<li>Can hide its faerie form from vampires, though Auspex may see through it. Humanity is listed only for rules that need a rating.</li>
+</ul>`;
+
 const NPC_TEMPLATES = [
   {
     name: 'Inquisitor', type: 'mortal', img: 'icons/svg/mystery-man.svg',
@@ -1491,9 +1506,50 @@ const NPC_TEMPLATES = [
         system: { weight: 0.5, description: '<p>Accounts, routes, names. Worth more than the man carrying it.</p>' } },
     ],
   },
+  {
+    name: 'Pooka Trickster', type: 'faerie', img: 'icons/svg/mystery-man.svg',
+    system: {
+      concept: 'Faerie trickster',
+      attributes: { strength: 2, dexterity: 5, stamina: 2, charisma: 4, manipulation: 5, appearance: 2, perception: 3, intelligence: 2, wits: 2 },
+      abilities: { alertness: 3, animalKen: 2, athletics: 5, awareness: 3, brawl: 3, larceny: 5, performance: 3, occult: 2, stealth: 5, subterfuge: 4 },
+      willpower: { value: 6, max: 6 },
+      humanity: 6,
+      blood: { value: 6, max: 6 },
+      bio: `<p>A trickster whose faerie self looks like an animal. Scholars of the fae suspect a pooka can take that animal's shape, though nobody has seen it happen. Teasing and tormenting others is their favorite sport.</p>${FAE_NOTES}`,
+    },
+    items: [withDots('Animalism', 2), withDots('Auspex', 2), withDots('Chimerstry', 3), withDots('Celerity', 2), withDots('Obfuscate', 4), withDots('Protean', 4)],
+  },
+  {
+    name: 'Redcap Warrior', type: 'faerie', img: 'icons/svg/mystery-man.svg',
+    system: {
+      concept: 'Faerie brute',
+      attributes: { strength: 3, dexterity: 4, stamina: 4, charisma: 1, manipulation: 3, appearance: 1, perception: 3, intelligence: 2, wits: 4 },
+      abilities: { alertness: 3, athletics: 3, brawl: 4, intimidation: 4, larceny: 2, melee: 4, streetwise: 3, stealth: 2 },
+      willpower: { value: 5, max: 5 },
+      humanity: 4,
+      blood: { value: 5, max: 5 },
+      bio: `<p>A brutal faerie that lives for carnage, with a bloodlust to rival a vampire's frenzy. The redcaps of old soaked their caps in the blood of the freshly slain.</p>${FAE_NOTES}`,
+    },
+    items: [withDots('Celerity', 3), withDots('Fortitude', 2), withDots('Obfuscate', 3), withDots('Potence', 2)],
+  },
+  {
+    name: 'Sidhe Enchantress', type: 'faerie', img: 'icons/svg/mystery-man.svg',
+    system: {
+      concept: 'Faerie noble',
+      attributes: { strength: 2, dexterity: 4, stamina: 3, charisma: 4, manipulation: 4, appearance: 7, perception: 3, intelligence: 3, wits: 4 },
+      abilities: { alertness: 2, athletics: 2, awareness: 5, empathy: 3, etiquette: 4, expression: 4, intimidation: 3, leadership: 4, occult: 4, performance: 4, subterfuge: 2 },
+      willpower: { value: 7, max: 7 },
+      humanity: 2,
+      blood: { value: 10, max: 10 },
+      // Appearance 7 needs the room
+      traitCap: 7,
+      bio: `<p>A being of such beauty that the sight alone can overwhelm even a jaded vampire. Her glamours and illusions astound the senses and leave victims frozen in fear or awe.</p>${FAE_NOTES}`,
+    },
+    items: [withDots('Celerity', 1), withDots('Chimerstry', 5), withDots('Dominate', 4), withDots('Obfuscate', 4), withDots('Presence', 5)],
+  },
 ];
 
-const COMPENDIUM_VERSION = 74;
+const COMPENDIUM_VERSION = 75;
 
 export { DISCIPLINES, BACKGROUNDS, MERITS, FLAWS, RITUAL_CATEGORIES };
 
@@ -1633,7 +1689,12 @@ export async function populateCompendiums({ force = false } = {}) {
         console.log(`VtM V20 | Cleared ${ids.length} old ${label}`);
       }
 
-      const docs = await Actor.createDocuments(data, { pack: pack.collection });
+      // a template's Disciplines take pasted book text like the compendium's own
+      const withText = data.map(t => ({
+        ...t,
+        items: (t.items || []).map(it => (it.type === 'discipline' ? applyAuthentic('discipline', it, ov) || it : it)),
+      }));
+      const docs = await Actor.createDocuments(withText, { pack: pack.collection });
       await pack.configure({ locked: true });
       ui.notifications.info(`VtM V20: Loaded ${docs.length} ${label}.`);
       console.log(`VtM V20 | Populated ${label} (${docs.length} actors)`);
